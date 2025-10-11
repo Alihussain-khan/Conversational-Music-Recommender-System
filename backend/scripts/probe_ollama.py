@@ -1,7 +1,7 @@
 import os, requests, json
 
 BASE_URL = "https://ollama.ux.uis.no/api/v1"
-API_KEY  = os.getenv("LLM_API_KEY", "sk-86cde045853541aa821d8c84600b67a7")
+API_KEY  = os.getenv("LLM_API_KEY", "")
 
 headers = {
     "Authorization": f"Bearer {API_KEY}",
