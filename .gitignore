@@ -1,0 +1,40 @@
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+pip-wheel-metadata/
+
+# Node/React
+node_modules/
+dist/
+.build/
+.cache/
+coverage/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Env & local config
+.env
+.env.*
+!.env.example
+
+# Data & artifacts
+*.sqlite
+*.db
+*.db-*
+data/
+*.parquet
+*.csv
+*.jsonl
+
+# IDE
+.vscode/
+.idea/
+*.swp
