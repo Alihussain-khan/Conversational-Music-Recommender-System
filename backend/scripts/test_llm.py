@@ -1,7 +1,7 @@
 import ollama
 OLLAMA_HOST = "https://ollama.ux.uis.no"
 OLLAMA_MODEL = "llama3.3:70b"
-OLLAMA_API_KEY = "sk-2a2fe04a0dda4c43894c3de91826fd6c"
+OLLAMA_API_KEY = ""
 
 client = ollama.Client(
     host=OLLAMA_HOST,
