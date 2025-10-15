@@ -19,12 +19,10 @@ from collections import Counter
 import os, json, requests
 
 
-# OLLAMA_HOST = os.getenv("OLLAMA_HOST", "https://ollama.ux.uis.no")
-# OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.3:70b")
-# OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "sk-93a52adf3aed4fa9a71b3fa428aa540c")  
+
 OLLAMA_HOST = "https://ollama.ux.uis.no"
 OLLAMA_MODEL = "llama3.3:70b"
-OLLAMA_API_KEY = "sk-93a52adf3aed4fa9a71b3fa428aa540c"
+OLLAMA_API_KEY = ""
 DB_PATH = Path("backend/db/mpd.sqlite")
 
 
