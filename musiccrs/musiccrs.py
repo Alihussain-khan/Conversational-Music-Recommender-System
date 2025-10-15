@@ -16,12 +16,15 @@ from datetime import datetime
 import base64, mimetypes
 import urllib.parse
 from collections import Counter
+import os, json, requests
 
 
-
+# OLLAMA_HOST = os.getenv("OLLAMA_HOST", "https://ollama.ux.uis.no")
+# OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.3:70b")
+# OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "sk-93a52adf3aed4fa9a71b3fa428aa540c")  
 OLLAMA_HOST = "https://ollama.ux.uis.no"
 OLLAMA_MODEL = "llama3.3:70b"
-OLLAMA_API_KEY = ""
+OLLAMA_API_KEY = "sk-93a52adf3aed4fa9a71b3fa428aa540c"
 DB_PATH = Path("backend/db/mpd.sqlite")
 
 
@@ -80,6 +83,88 @@ class MusicCRS(Agent):
         """
         response = ""
         dialogue_acts = []
+
+        # --- NL selection router for R5.2 across recs/search/add/play ---
+        text_raw = utterance.text.strip()
+        text_lc = text_raw.lower()
+        pending = self._get_pending()
+
+        def _ordinal_to_int(tok: str) -> int | None:
+            ORD = {"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9,"ten":10}
+            if tok.isdigit():
+                try: return int(tok)
+                except: return None
+            return ORD.get(tok)
+
+        def _route_nl_selection_if_any() -> str | None:
+            if not pending or "kind" not in pending:
+                return None
+            kind = pending.get("kind")
+            options = pending.get("options") or pending.get("recs") or []
+            if not options:
+                return None
+
+            # ------- CHECK EXCEPT FIRST (artist or title), allow 'execpt' typo -------
+            # add/choose/take (all|them|these)? (except|execpt) ... by <artist>
+            m_exc_artist = re.search(
+                r"\b(add|choose|take)\s+(?:all|them|these)?\s*(?:except|execpt)\s+(?:the\s+)?(?:one|track)?\s*by\s+([^.,;\n]+)",
+                text_lc
+            )
+            if m_exc_artist:
+                artist = m_exc_artist.group(2).strip(' "\'')
+                return f"pick EXCEPT_ARTIST:{artist}"
+
+            # add/choose/take (all|them|these)? (except|execpt) <title>
+            m_exc_title = re.search(
+                r"\b(add|choose|take)\s+(?:all|them|these)?\s*(?:except|execpt)\s+([^.,;\n]+)",
+                text_lc
+            )
+            if m_exc_title:
+                title = m_exc_title.group(2).strip(' "\'')
+                return f"pick EXCEPT_TITLE:{title}"
+
+            # ---------------------- ADD ALL (only if no EXCEPT) ----------------------
+            if re.search(r"\b(add|choose|take)\s+(all(\s+of\s+them)?|them\s+all|these\s+all|everything)\b", text_lc):
+                return "pick ALL"
+
+            # ---------------------- ADD FIRST N --------------------------------------
+            m_first = re.search(
+                r"\b(add|choose|take)\s+(?:the\s+)?first\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b",
+                text_lc
+            )
+            if m_first:
+                n = _ordinal_to_int(m_first.group(2))
+                if n and n > 0:
+                    idxs = " ".join(str(i) for i in range(1, min(n, len(options)) + 1))
+                    return f"pick {idxs}"
+
+            # ---------------------- NO SONGS -----------------------------------------
+            if re.search(r"\b(don't|do\s*not)\s+add\b|\badd\s+none\b|\bskip\b|\bno\s*songs\b|\badd\s+nothing\b", text_lc):
+                return "pick none"
+
+            # ---------------------- PLAY DISAMBIG (kept as before) -------------------
+            if kind == "play_by_title":
+                if re.search(r"\bplay\s+(the\s+)?first\b", text_lc) or re.search(r"\bplay\s+1\b", text_lc):
+                    return "selectp 1"
+                m_play_by = re.search(r"\bplay\s+(the\s+)?(one|track)\s+by\s+([^.,;\n]+)", text_lc)
+                if m_play_by:
+                    artist = m_play_by.group(3).strip(' "\'')
+                    idx = _find_index_by_artist(options, artist)
+                    if idx:
+                        return f"selectp {idx}"
+
+            return None
+
+
+        _routed = _route_nl_selection_if_any()
+        if _routed:
+            self.receive_utterance(Utterance(_routed, participant=DialogueParticipant.USER))
+            return
+        # --- end NL selection router ---
+
+
+
+
         if utterance.text.startswith("/info"):
             response = self._info()
         elif utterance.text.startswith("/ask_llm "):
@@ -127,30 +212,84 @@ class MusicCRS(Agent):
             response = f"Pending: {p!r}"
             dialogue_acts = []
 
-        elif re.match(r"^pick\s+[\d,\s]+$", utterance.text.strip(), re.IGNORECASE):
+        # elif re.match(r"^pick\s+[\d,\s]+$", utterance.text.strip(), re.IGNORECASE):
+        #     pending = self._get_pending()
+        #     if not pending or pending.get("kind") != "recs":
+        #         response = "Nothing to pick. Try `recommend` first."
+        #         dialogue_acts = []
+        #     else:
+        #         nums = re.split(r"[,\s]+", utterance.text.strip().split(" ",1)[1])
+        #         idxs = sorted({int(n) for n in nums if n.isdigit()})
+        #         recs = pending["options"] if "options" in pending else pending["recs"] if "recs" in pending else pending["options"] if "options" in pending else pending["options"]
+        #         # Normalize structure depending on how you stored pending
+        #         recs = pending.get("options") or pending.get("recs") or pending["options"] if "options" in pending else pending
+        #         added = []
+        #         pid = self._active_pid()
+        #         for i in idxs:
+        #             if 1 <= i <= len(pending["options" if "options" in pending else "recs"]):
+        #                 r = (pending.get("options") or pending["recs"])[i-1]
+        #                 self._add_track(pid, r["track_id"])
+        #                 added.append(f"{r['artist']} — {r['title']}")
+        #         if added:
+        #             response = "✅ Added:<br/>" + "<br/>".join(added)
+        #         else:
+        #             response = "No valid indices. Example: `pick 1 3`"
+        #         dialogue_acts = []
+        #         self._clear_pending()
+
+        elif utterance.text.strip().lower().startswith("pick"):
             pending = self._get_pending()
-            if not pending or pending.get("kind") != "recs":
-                response = "Nothing to pick. Try `recommend` first."
+            allowed_kinds = {"recs", "search_results", "add_by_title"}
+            if not pending or pending.get("kind") not in allowed_kinds:
+                response = "Nothing to pick. Try `recommend`, `/search <q>`, or `add <title>` first."
                 dialogue_acts = []
             else:
-                nums = re.split(r"[,\s]+", utterance.text.strip().split(" ",1)[1])
-                idxs = sorted({int(n) for n in nums if n.isdigit()})
-                recs = pending["options"] if "options" in pending else pending["recs"] if "recs" in pending else pending["options"] if "options" in pending else pending["options"]
-                # Normalize structure depending on how you stored pending
-                recs = pending.get("options") or pending.get("recs") or pending["options"] if "options" in pending else pending
-                added = []
+                # accepted forms:
+                #   pick 1 3
+                #   pick 1,3,5
+                #   pick ALL
+                #   pick EXCEPT_ARTIST:Metallica   (case-insensitive)
+                raw = utterance.text.strip()[len("pick"):].strip()
+                
+                # Allow explicit "no picks" in natural language
+                if re.fullmatch(r"(?i)(none|no|skip|nothing|no\s*songs)", raw):
+                    self._clear_pending()
+                    response = "Okay, I won’t add any of those."
+                    dialogue_acts = []
+                    self._dialogue_connector.register_agent_utterance(
+                        AnnotatedUtterance(response, participant=DialogueParticipant.AGENT, dialogue_acts=dialogue_acts)
+                    )
+                    return
+
+                options = pending.get("options") or pending.get("recs") or []
                 pid = self._active_pid()
-                for i in idxs:
-                    if 1 <= i <= len(pending["options" if "options" in pending else "recs"]):
-                        r = (pending.get("options") or pending["recs"])[i-1]
-                        self._add_track(pid, r["track_id"])
-                        added.append(f"{r['artist']} — {r['title']}")
+                added = []
+
+                if re.fullmatch(r"(?i)all", raw):
+                    chosen = options
+                elif raw.upper().startswith("EXCEPT_ARTIST:"):
+                    ex = raw.split(":", 1)[1].strip().lower()
+                    chosen = [r for r in options if r.get("artist", "").lower() != ex]
+                elif raw.upper().startswith("EXCEPT_TITLE:"):
+                    ex = raw.split(":", 1)[1].strip().lower()
+                    chosen = [r for r in options if r.get("title", "").lower() != ex]
+                else:
+                    nums = re.split(r"[,\s]+", raw)
+                    idxs = sorted({int(n) for n in nums if n.isdigit()})
+                    chosen = [options[i-1] for i in idxs if 1 <= i <= len(options)]
+
+                for r in chosen:
+                    self._add_track(pid, r["track_id"])
+                    added.append(f"{r['artist']} — {r['title']}")
+
                 if added:
                     response = "✅ Added:<br/>" + "<br/>".join(added)
                 else:
-                    response = "No valid indices. Example: `pick 1 3`"
+                    response = "No valid picks. Examples: `pick 1 3`, `pick ALL`, `pick EXCEPT_ARTIST:Metallica`"
+
                 dialogue_acts = []
                 self._clear_pending()
+
 
         elif re.match(r"^(make|create|generate)\s+playlist", utterance.text.strip(), re.IGNORECASE):
             text = utterance.text.strip()
@@ -208,7 +347,7 @@ class MusicCRS(Agent):
                 "- `remove [artist]: [title]` → Remove song from playlist\n",
                 "- `view` → View current playlist\n",
                 "- `clear` → Clear playlist\n",
-                "- `/cover` → Generate a cover image for the current playlist`",
+                "- `/cover` → Generate a cover image for the current playlist",
                 "- `summary` → Show stats for the current playlist",
                 "- `/comp <keyword>` → Top artists in albums whose name contains <keyword> e.g., /comp Best of 90s",
                 "- play Artist: Title",
@@ -228,12 +367,12 @@ class MusicCRS(Agent):
         elif re.match(r"^add\s+[^:]+$", utterance.text.strip(), re.IGNORECASE):
             # Extract the title part after 'add '
             title = utterance.text.strip()[len("add "):].strip()
+            title = self._normalize_text(title)
             pid = self._active_pid()
 
             candidates = self._search_title_ranked(title, pid=pid, limit=5)
             if not candidates:
-                response = f"No matches for title '{title}'. Try /search {title}"
-                dialogue_acts = []
+                candidates = self._search_title_fuzzy(title, limit=5)
             elif len(candidates) == 1:
                 # Only one good match -> add directly
                 t = candidates[0]
@@ -283,10 +422,8 @@ class MusicCRS(Agent):
                     response = f"No matches for '{query}'. Try another keyword."
                     dialogue_acts = []
                 else:
-           # Keep the numbered options in text
+                    self._set_pending("search_results", results)
                     options = [f"{i+1}. {r['artist']} — {r['title']}" for i, r in enumerate(results)]
-
-                    # Force line breaks with <br/> so it doesn't look crammed
                     response = (
                         f"🎵 **Top results for '{query}'** 🎵<br/>"
                         + "<br/>".join(options)
@@ -308,6 +445,7 @@ class MusicCRS(Agent):
                 response = "Usage: add [artist]: [title]\nExample: add Coldplay: Yellow"
             else:
                 artist, title = m.group(1), m.group(2)
+                artist, title = self._normalize_text(artist), self._normalize_text(title)
                 track = self._find_track_exact(artist, title)
                 if not track:
                     response = f"Could not find '{title}' by '{artist}' in the database."
@@ -338,6 +476,7 @@ class MusicCRS(Agent):
                 response = "Usage: remove [artist]: [title]\nExample: remove Coldplay: Yellow"
             else:
                 artist, title = m.group(1), m.group(2)
+                artist, title = self._normalize_text(artist), self._normalize_text(title)
                 pid = self._active_pid()
                 n = self._remove_track(pid, artist, title)
                 response = f"🗑️ Removed {n} track(s)." if n else f"Not found in playlist: {artist} — {title}"
@@ -520,6 +659,7 @@ class MusicCRS(Agent):
         elif re.match(r"^play\s+.+?:.+$", utterance.text.strip(), re.IGNORECASE):
             m = re.match(r"^play\s+(.+?)\s*:\s*(.+)$", utterance.text.strip(), re.IGNORECASE)
             artist, title = m.group(1), m.group(2)
+            artist, title = self._normalize_text(artist), self._normalize_text(title)
             tr = self._find_track_exact(artist, title)
             if not tr:
                 response = f"Could not find '{title}' by '{artist}' in the database."
@@ -535,11 +675,11 @@ class MusicCRS(Agent):
 
         elif re.match(r"^play\s+[^:]+$", utterance.text.strip(), re.IGNORECASE):
             title = utterance.text.strip()[len("play "):].strip()
+            title = self._normalize_text(title)
             pid = self._active_pid()
             cands = self._search_title_ranked_play(title, pid, limit=5)
             if not cands:
-                response = f"No matches for title '{title}'. Try /search {title}"
-                dialogue_acts = []
+                cands = self._search_title_fuzzy(title, limit=5)
             elif len(cands) == 1:
                 tr = cands[0]
                 embed = self._spotify_embed_html(tr["track_id"])
@@ -577,9 +717,94 @@ class MusicCRS(Agent):
                     dialogue_acts = []
                     self._clear_pending()
 
+        elif utterance.text.strip().lower() == "/llmtest":
+            msg = self._llm_chat(
+                [{"role":"user","content":"Say hello in one short sentence."}],
+                num_predict=40, temperature=0.0
+            )
+            response = msg or "❌ No response from LLM"
+            dialogue_acts = []
+
+        elif utterance.text.strip().lower() == "/llminfo":
+            masked = (OLLAMA_API_KEY[:6] + "…" + OLLAMA_API_KEY[-4:]) if OLLAMA_API_KEY else "❌"
+            response = (
+                f"Host: {OLLAMA_HOST}<br/>"
+                f"Model: {OLLAMA_MODEL}<br/>"
+                f"API key: {'✅ ' + masked if OLLAMA_API_KEY else '❌ missing'}"
+            )
+            dialogue_acts = []
 
         else:
-            response = "I'm sorry, I don't understand that command."
+            # LLM-based NL fallback (one call per turn)
+            parsed = self._nlu_llm(utterance.text)
+            if not parsed:
+                response = "I'm sorry, I don't understand that command."
+            else:
+                intent = (parsed.get("intent") or "").strip()
+                args = parsed.get("args") or {}
+                routed_text = None
+
+                if intent == "add_song":
+                    title, artist = args.get("title"), args.get("artist")
+                    if title and artist: routed_text = f"add {artist}: {title}"
+                    elif title:          routed_text = f"add {title}"
+                elif intent == "remove_song":
+                    title, artist = args.get("title"), args.get("artist")
+                    if title and artist: routed_text = f"remove {artist}: {title}"
+                    # (optional) else route to a remove-by-title flow if you add one
+                elif intent == "view_playlist":
+                    routed_text = "view"
+                elif intent == "clear_playlist":
+                    routed_text = "clear"
+                elif intent == "search":
+                    q = args.get("query");            routed_text = f"/search {q}" if q else None
+                elif intent == "recommend":
+                    routed_text = "recommend"
+                elif intent == "pick":
+                    if args.get("indices") == "ALL":
+                        routed_text = "pick ALL"
+                    elif args.get("exclude_artist"):
+                        routed_text = f"pick EXCEPT_ARTIST:{args['exclude_artist']}"
+                    else:
+                        idx = (args.get("indices") or "").strip()
+                        routed_text = f"pick {idx}" if idx else None
+                elif intent == "make_playlist":
+                    desc = args.get("description"); name = args.get("name")
+                    if desc and name: routed_text = f'make playlist "{desc}" as "{name}"'
+                    elif desc:        routed_text = f'make playlist "{desc}"'
+                elif intent == "summary":
+                    routed_text = "summary"
+                elif intent == "play_song":
+                    title, artist = args.get("title"), args.get("artist")
+                    if title and artist: routed_text = f"play {artist}: {title}"
+                    elif title:          routed_text = f"play {title}"
+                elif intent == "who_sings":
+                    t = args.get("title");            routed_text = f'who sings "{t}"' if t else None
+                elif intent == "album_of":
+                    t = args.get("title");            routed_text = f'what album is "{t}" on?' if t else None
+                elif intent == "duration_of":
+                    t = args.get("title");            routed_text = f'how long is "{t}"?' if t else None
+                elif intent == "songs_by":
+                    a = args.get("artist");           routed_text = f'list songs by "{a}"' if a else None
+                elif intent == "use_playlist":
+                    n = args.get("name");             routed_text = f'use playlist "{n}"' if n else None
+                elif intent == "new_playlist":
+                    n = args.get("name");             routed_text = f'new playlist "{n}"' if n else None
+                elif intent == "cover":
+                    routed_text = "/cover"
+                elif intent == "compilation_query":
+                    kw = args.get("keyword");         routed_text = f"/comp {kw}" if kw else None
+
+                if routed_text:
+                    # Re-enter once with the synthesized command (no second LLM call)
+                    self.receive_utterance(Utterance(routed_text, participant=DialogueParticipant.USER))
+                    return
+                else:
+                    response = "I tried to interpret that but need a bit more detail (e.g., “add Artist: Title”)."
+
+
+        # else:
+        #     response = "I'm sorry, I don't understand that command."
 
         self._dialogue_connector.register_agent_utterance(
             AnnotatedUtterance(
@@ -588,6 +813,10 @@ class MusicCRS(Agent):
                 dialogue_acts=dialogue_acts,
             )
         )
+
+        # self._dialogue_connector.register_agent_utterance(
+        #     AnnotatedUtterance(response, participant=DialogueParticipant.AGENT)
+        # )
 
     # --- Response handlers ---
 
@@ -660,17 +889,6 @@ class MusicCRS(Agent):
         # super simple: always use 'default' for now
         return self._ensure_playlist("default")
 
-    def _find_track_exact(self, artist: str, title: str):
-        with self._get_db() as con:
-            row = con.execute(
-                """SELECT track_id, title, artist, album, duration_ms
-                FROM tracks
-                WHERE title = ? COLLATE NOCASE AND artist = ? COLLATE NOCASE
-                LIMIT 1""",
-                (title.strip(), artist.strip()),
-            ).fetchone()
-        return dict(row) if row else None
-
     def _playlist_tracks(self, pid: str):
         with self._get_db() as con:
             rows = con.execute(
@@ -692,6 +910,8 @@ class MusicCRS(Agent):
 
     def _remove_track(self, pid: str, artist: str, title: str) -> int:
         # remove by exact artist+title
+        artist = self._normalize_text(artist)
+        title  = self._normalize_text(title)
         with self._get_db() as con:
             row = con.execute(
                 "SELECT track_id FROM tracks WHERE title = ? COLLATE NOCASE AND artist = ? COLLATE NOCASE LIMIT 1",
@@ -779,6 +999,7 @@ class MusicCRS(Agent):
         3) title contains(query)
         + artist bias: artists already in playlist come first
         """
+        title  = self._normalize_text(title)
         q = f"%{title}%"
         with self._get_db() as con:
             rows = con.execute("""
@@ -973,10 +1194,15 @@ class MusicCRS(Agent):
                 LIMIT 1""",
                 (title.strip(), artist.strip()),
             ).fetchone()
+        if not row:
+            fuzzy = self._search_title_fuzzy(title, limit=1)
+            if fuzzy:
+                return fuzzy[0]
         return dict(row) if row else None
 
     def _search_title_ranked_play(self, title: str, pid: str, limit: int = 5) -> list[dict]:
         # reuse your ranked search idea for play-disambiguation
+        title = self._normalize_text(title)
         q = f"%{title}%"
         with self._get_db() as con:
             rows = con.execute("""
@@ -1189,30 +1415,162 @@ class MusicCRS(Agent):
         base = " ".join(words[:2]) if words else "Custom"
         return f"{base} • {artists[0]}" if artists else f"{base} Mix"
 
-    # Intents the LLM may return (keep names aligned with your handlers)
-    LLM_INTENTS = {
-        "add_song",          # args: {artist?, title}
-        "remove_song",       # args: {artist?, title}
-        "view_playlist",     # args: {}
-        "clear_playlist",    # args: {}
-        "search",            # args: {query}
-        "recommend",         # args: {}
-        "pick",              # args: {indices: "1 3" or "2,4"}
-        "make_playlist",     # args: {description, name?}
-        "summary",           # args: {}
-        "play_song",         # args: {artist?, title}
-        "who_sings",         # args: {title}
-        "album_of",          # args: {title}
-        "duration_of",       # args: {title}
-        "songs_by",          # args: {artist},
-        "use_playlist",      # args: {name}
-        "new_playlist",      # args: {name}
-        "cover",             # args: {}
-        "compilation_query", # args: {keyword}
-    }
+    def _llm_chat(self, messages: list[dict], num_predict: int = 160, temperature: float = 0.0) -> str | None:
+        """
+        Single call to Ollama /api/chat. Returns assistant text or None on error.
+        One call per turn max.
+        """
+        try:
+            url = OLLAMA_HOST.rstrip("/") + "/api/chat"
+            headers = {
+                "Authorization": f"Bearer {OLLAMA_API_KEY}",
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "model": OLLAMA_MODEL,
+                "messages": messages,
+                "stream": False,
+            }
+            
+            # Add options only if you need them (optional)
+            if num_predict or temperature:
+                payload["options"] = {}
+                if num_predict:
+                    payload["options"]["num_predict"] = num_predict
+                if temperature is not None:
+                    payload["options"]["temperature"] = temperature
+            
+            r = requests.post(url, headers=headers, json=payload, timeout=20)
+            r.raise_for_status()
+            data = r.json()
+            return (data.get("message") or {}).get("content")
+        except Exception as e:
+            print(f"LLM Error: {e}")  # Debug
+            return None
+
+        
+    LLM_INTENT_LIST = [
+        "add_song","remove_song","view_playlist","clear_playlist","search",
+        "recommend","pick","make_playlist","summary","play_song",
+        "who_sings","album_of","duration_of","songs_by",
+        "use_playlist","new_playlist","cover","compilation_query"
+    ]
+
+    def _nlu_llm(self, user_text: str) -> dict | None:
+        """
+        Ask the LLM to convert free text into ONE JSON command: {intent, args}.
+        Returns dict or None if parse fails.
+        """
+        system = (
+            "You are a router. Convert the user's music message to ONE JSON command only.\n"
+            "Respond with STRICT JSON (no code fences, no extra text).\n"
+            "Schema: {\"intent\":\"<one_of: " + ",".join(self.LLM_INTENT_LIST) + ">\", \"args\":{...}}\n"
+            "Guidelines:\n"
+            "- add/remove a track: add_song/remove_song with {title, artist?}\n"
+            "- if artist missing, include only {title} (the bot will disambiguate)\n"
+            "- search: search {query}\n"
+            "- recommend current: recommend {}\n"
+            "- selection: 'add the first two' -> pick {indices:\"1 2\"}; 'add all' -> pick {indices:\"ALL\"}; "
+            "  'add them except the one by Metallica' -> pick {exclude_artist:\"Metallica\"}\n"
+            "- make playlist from description: make_playlist {description, name?}\n"
+            "- summary: summary {}\n"
+            "- play: play_song {title, artist?}\n"
+            "- Q/A: who_sings/album_of/duration_of/songs_by with {title} or {artist}\n"
+            "- switch/new playlist: use_playlist/new_playlist with {name}\n"
+            "- cover image: cover {}\n"
+            "- compilation query like “most often in 'Best of 90s' albums”: compilation_query {keyword}\n"
+            "- if the user says “add none / skip / don't add any”, emit pick {} (no indices)"
+
+            "If unclear, choose the closest single intent."
+        )
+        user = f"User: {user_text}\nReturn JSON now."
+
+        resp = self._llm_chat(
+            messages=[{"role":"system","content":system},{"role":"user","content":user}],
+            num_predict=200, temperature=0.0
+        )
+        if not resp: 
+            return None
+        # Some models prefix/suffix—be strict but forgiving
+        resp = resp.strip()
+        # Remove possible markdown fences (just in case)
+        if resp.startswith("```"):
+            resp = resp.strip("`")
+            if resp.startswith("json"):
+                resp = resp[4:].strip()
+        try:
+            data = json.loads(resp)
+            if isinstance(data, dict) and "intent" in data and "args" in data:
+                return data
+        except Exception:
+            return None
+        return None
+
+
+    def _normalize_text(self, s: str) -> str:
+        if not s:
+            return s
+        table = {
+            ord("’"): "'",
+            ord("‘"): "'",
+            ord("“"): '"',
+            ord("”"): '"',
+            ord("—"): "-",
+            ord("–"): "-",
+            160: " ",  # NBSP
+        }
+        s = s.translate(table)
+        s = re.sub(r"\s+", " ", s).strip()
+        return s
+
+    def _simplify_title(self, s: str) -> str:
+        """Remove (…)/(…) content, featuring clauses, punctuation; collapse spaces."""
+        if not s:
+            return ""
+        txt = s
+        # remove bracket/paren groups
+        txt = re.sub(r"\([^)]*\)", " ", txt)
+        txt = re.sub(r"\[[^\]]*\]", " ", txt)
+        # remove featuring clauses like feat., ft., with (and variants)
+        txt = re.sub(r"\b(feat\.?|ft\.?|with)\b.*$", " ", txt, flags=re.IGNORECASE)
+        # unify quotes/dashes, then strip punctuation
+        txt = self._normalize_text(txt)
+        txt = re.sub(r"[^\w\s']", " ", txt)  # keep letters/digits/space/apostrophe
+        txt = re.sub(r"\s+", " ", txt).strip()
+        return txt.lower()
+
+    def _title_tokens(self, s: str) -> list[str]:
+        """Tokenize simplified title into distinct nontrivial tokens."""
+        simp = self._simplify_title(s)
+        toks = [t for t in re.findall(r"[a-z0-9']+", simp) if len(t) > 1]
+        # keep unique order
+        seen, out = set(), []
+        for t in toks:
+            if t not in seen:
+                seen.add(t); out.append(t)
+        return out
+
+    def _search_title_fuzzy(self, title: str, limit: int = 5) -> list[dict]:
+        """
+        Fallback: find tracks whose titles contain ALL tokens (case-insensitive).
+        """
+        toks = self._title_tokens(title)
+        if not toks:
+            return []
+        # Build AND chain of LIKEs
+        where = " AND ".join([f"LOWER(title) LIKE LOWER(?)" for _ in toks])
+        params = tuple(f"%{t}%" for t in toks)
+        with self._get_db() as con:
+            rows = con.execute(f"""
+                SELECT track_id, title, artist, album, duration_ms
+                FROM tracks
+                WHERE {where}
+                ORDER BY title ASC
+                LIMIT ?
+            """, (*params, limit)).fetchall()
+        return [dict(r) for r in rows]
 
 
 if __name__ == "__main__":
     platform = FlaskSocketPlatform(MusicCRS)
-    platform.start()
     platform.start()
