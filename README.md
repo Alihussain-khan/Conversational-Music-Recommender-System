@@ -18,6 +18,7 @@ summary
 make playlist "energetic gym" as "Gym Hype"
 view
 play Beyoncé: Halo
+playlists
 
 
 
@@ -27,7 +28,7 @@ play Beyoncé: Halo
 python backend\scripts\init_db.py
 
 # load a slice (adjust path if yours differs)
-python backend\scripts\load_mpd.py --db backend/db/mpd.sqlite --slice data\data\mpd.slice.0-999.json
+python backend\scripts\load_mpd.py --db backend/db/mpd.sqlite --slice data\mpd.slice.0-999.json
 
 # optional: rebuild co-occur from loaded MPD playlists (if needed)
 python backend\scripts\rebuild_cooccur.py
@@ -87,3 +88,31 @@ List songs by “<artist>” → _songs_by_artist()
 
 4.4 make playlist "chill coding" 30 minutes
 4.5 defaut is 15 songs, but you can say 15 minutes
+
+
+-------------
+
+@"
+import sqlite3
+con = sqlite3.connect(r"backend/db/mpd.sqlite")
+cur = con.cursor()
+
+for table in ["tracks", "mpd_playlists", "mpd_playlist_tracks", "cooccur"]:
+    try:
+        n = cur.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        print(f"{table:25s} → {n:,}")
+    except Exception as e:
+        print(f"{table:25s} → (missing)")
+
+con.close()
+"@ | python
+
+
+-------
+
+for ($i = 7000; $i -le 11000; $i += 1000) {
+    $j = $i + 999
+    $slice = "data\mpd.slice.$i-$j.json"
+    Write-Host ">>> Loading $slice (no co-occur) ..."
+    python backend\scripts\load_mpd.py --db backend/db/mpd.sqlite --slice $slice --no_co
+}

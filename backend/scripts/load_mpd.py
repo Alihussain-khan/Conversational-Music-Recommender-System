@@ -35,7 +35,12 @@ def load_slice(db_path: Path, slice_path: Path, build_cooccur: bool = True):
 
     if build_cooccur:
         rows = [(a,b,c) for (a,b),c in co.items() if c > 0]
-        cur.executemany("INSERT OR IGNORE INTO cooccur(a,b,c) VALUES(?,?,?)", rows)
+        # cur.executemany("INSERT OR IGNORE INTO cooccur(a,b,c) VALUES(?,?,?)", rows)
+        cur.executemany("""
+            INSERT INTO cooccur(a,b,c)
+            VALUES (?,?,?)
+            ON CONFLICT(a,b) DO UPDATE SET c = c + excluded.c
+        """, rows)
 
     con.commit(); con.close()
     print("Loaded slice and updated co-occurrence (if enabled).")
