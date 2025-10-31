@@ -20,7 +20,7 @@ import os, json, requests
 
 OLLAMA_HOST = "https://ollama.ux.uis.no"
 OLLAMA_MODEL = "llama3.3:70b"
-OLLAMA_API_KEY = "sk-a3c842b7f16f4b648f1e746e38bcedaa"
+OLLAMA_API_KEY = "sk-01df21010fa3454197f171c9cb569be3"
 DB_PATH = Path("backend/db/mpd.sqlite")
 
 _INTENT_OPTIONS = Intent("OPTIONS")
@@ -66,7 +66,7 @@ class MusicCRS(Agent):
                 try: return int(tok)
                 except: return None
             return ORD.get(tok)
-
+        
         def _route_nl_selection_if_any() -> str | None:
             if not pending or "kind" not in pending:
                 return None
@@ -74,24 +74,31 @@ class MusicCRS(Agent):
             options = pending.get("options") or pending.get("recs") or []
             if not options:
                 return None
+            
+            # ENHANCED: "except the one by Artist" - NO QUOTES REQUIRED
             m_exc_artist = re.search(
-                r"\b(add|choose|take)\s+(?:all|them|these)?\s*(?:except|execpt)\s+(?:the\s+)?(?:one|track)?\s*by\s+([^.,;\n]+)",
-                text_lc
+                r"\b(add|choose|take|select)\s+(?:all|them|these)?\s*(?:except|but not|without)\s+(?:the\s+)?(?:one|ones|track|tracks|song|songs)?\s*(?:by|from)\s+([^.,;\n]+?)(?:\s*$|[.,;])",
+                text_lc, re.IGNORECASE
             )
             if m_exc_artist:
-                artist = m_exc_artist.group(2).strip(' "\'')
+                artist = m_exc_artist.group(2).strip(' "\'"')
                 return f"pick EXCEPT_ARTIST:{artist}"
+            
+            # ENHANCED: "except Title" - NO QUOTES REQUIRED  
             m_exc_title = re.search(
-                r"\b(add|choose|take)\s+(?:all|them|these)?\s*(?:except|execpt)\s+([^.,;\n]+)",
-                text_lc
+                r"\b(add|choose|take|select)\s+(?:all|them|these)?\s*(?:except|but not|without)\s+([^.,;\n]+?)(?:\s*$|[.,;])",
+                text_lc, re.IGNORECASE
             )
             if m_exc_title:
-                title = m_exc_title.group(2).strip(' "\'')
-                return f"pick EXCEPT_TITLE:{title}"
-            if re.search(r"\b(add|choose|take)\s+(all(\s+of\s+them)?|them\s+all|these\s+all|everything)\b", text_lc):
-                return "pick ALL"
+                potential = m_exc_title.group(2).strip(' "\'"')
+                # Check if it's "except the one/track by" pattern (already handled above)
+                if not re.search(r"\b(one|ones|track|tracks|song|songs)\s*(?:by|from)\b", potential, re.IGNORECASE):
+                    return f"pick EXCEPT_TITLE:{potential}"
+            
+            
+            # ENHANCED: "add the first N" variations
             m_first = re.search(
-                r"\b(add|choose|take)\s+(?:the\s+)?first\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b",
+                r"\b(add|choose|take|select)\s+(?:the\s+)?(?:first|top)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b",
                 text_lc
             )
             if m_first:
@@ -99,17 +106,68 @@ class MusicCRS(Agent):
                 if n and n > 0:
                     idxs = " ".join(str(i) for i in range(1, min(n, len(options)) + 1))
                     return f"pick {idxs}"
-            if re.search(r"\b(don't|do\s*not)\s+add\b|\badd\s+none\b|\bskip\b|\bno\s*songs\b|\badd\s+nothing\b", text_lc):
+            
+            # ENHANCED: "add the last N"
+            m_last = re.search(
+                r"\b(add|choose|take|select)\s+(?:the\s+)?last\s+(\d+|one|two|three|four|five)\b",
+                text_lc
+            )
+            if m_last:
+                n = _ordinal_to_int(m_last.group(2))
+                if n and n > 0:
+                    start = max(1, len(options) - n + 1)
+                    idxs = " ".join(str(i) for i in range(start, len(options) + 1))
+                    return f"pick {idxs}"
+            
+            # ENHANCED: "add 1 and 3" or "add 1, 2, and 5"
+            m_nums = re.search(
+                r"\b(add|choose|take|select)\s+([\d,\s]+(?:\s+and\s+\d+)?)\b",
+                text_lc
+            )
+            if m_nums:
+                nums_str = m_nums.group(2)
+                nums_str = nums_str.replace("and", " ").replace(",", " ")
+                return f"pick {nums_str}"
+            
+            # ENHANCED: "don't add any" variations
+            if re.search(r"\b(don't|do\s*not|never)\s+(add|include|want)|\b(add|include)\s+(none|nothing|no\s+songs?)|\b(skip|pass)\s+(them|these|all|it)?\b", text_lc):
                 return "pick none"
+            
+            # ENHANCED: "add all" variations
+            if re.search(r"\b(add|choose|take|select)\s+(all(\s+of\s+(them|these|those|it))?|them\s+all|these\s+all|everything|every\s+one)\b", text_lc):
+                return "pick ALL"
+            
+            # For play_by_title kind
             if kind == "play_by_title":
                 if re.search(r"\bplay\s+(the\s+)?first\b", text_lc) or re.search(r"\bplay\s+1\b", text_lc):
                     return "selectp 1"
-                m_play_by = re.search(r"\bplay\s+(the\s+)?(one|track)\s+by\s+([^.,;\n]+)", text_lc)
+                m_play_by = re.search(r"\bplay\s+(?:the\s+)?(?:one|track|song)\s+by\s+([^.,;\n]+)", text_lc)
                 if m_play_by:
-                    artist = m_play_by.group(3).strip(' "\'')
-                    idx = _find_index_by_artist(options, artist)  # noqa: F821 (intentionally referenced)
+                    artist = m_play_by.group(1).strip(' "\'"')
+                    idx = _find_index_by_artist(options, artist)
                     if idx:
                         return f"selectp {idx}"
+            
+            return None
+
+        def _norm_artist(self, artist: str) -> str:
+            """Normalize artist name for comparison."""
+            if not artist:
+                return ""
+            # Remove "The" prefix
+            txt = re.sub(r"^the\s+", "", artist.lower().strip())
+            # Remove special characters
+            txt = re.sub(r"[^\w\s']", "", txt)
+            # Normalize whitespace
+            txt = re.sub(r"\s+", " ", txt).strip()
+            return txt
+        
+        def _find_index_by_artist(options: list[dict], artist: str) -> int | None:
+            """Find index (1-based) of first track by given artist in options."""
+            norm_artist = self._norm_artist(artist)
+            for i, opt in enumerate(options, 1):
+                if self._norm_artist(opt.get("artist", "")) == norm_artist:
+                    return i
             return None
 
         _routed = _route_nl_selection_if_any()
@@ -122,6 +180,34 @@ class MusicCRS(Agent):
         elif utterance.text.startswith("/ask_llm "):
             prompt = utterance.text[9:]
             response = self._ask_llm(prompt)
+        elif utterance.text == "/quit":
+            self.goodbye()
+            return
+        elif utterance.text.startswith("/help"):
+            options = [
+                "🎵 **MusicCRS Help Menu** 🎵\n",
+                "- `/info` → About the system\n",
+                "- `/ask_llm [your question]` → Ask the language model\n",
+                "- `/options` → Show sample choices\n",
+                "- `/help` → Show this help message\n",
+                "\n",
+                "- `add [artist]: [title]` → Add song to playlist\n",
+                "- `remove [artist]: [title]` → Remove song from playlist\n",
+                "- `view` → View current playlist\n",
+                "- `clear` → Clear playlist\n",
+                "- `/cover` → Generate a cover image for the current playlist",
+                "- `summary` → Show stats for the current playlist",
+                "- `/comp <keyword>` → Top artists in albums whose name contains <keyword> e.g., /comp Best of 90s",
+                "- play Artist: Title",
+                " - play <title>  (then: selectp 1-5)"
+            ]
+            response = self._options(options)
+            dialogue_acts = [
+                DialogueAct(
+                    intent=_INTENT_OPTIONS,
+                    annotations=[SlotValueAnnotation("option", option) for option in options],
+                )
+            ]
         elif utterance.text.startswith("/options"):
             options = [
                 "Play some jazz music",
@@ -224,34 +310,30 @@ class MusicCRS(Agent):
                         + "<br/>".join(lines) + (f"<br/>… and {more} more." if more > 0 else "")
                     )
                     dialogue_acts = []
-        elif utterance.text == "/quit":
-            self.goodbye()
+
+
+
+                # Pattern: "can you add Song Name" / "please add Song Name"
+        elif re.match(r"^\s*(can you|could you|please|would you)\s+add\s+", utterance.text.strip(), re.IGNORECASE):
+            text = re.sub(r"^\s*(can you|could you|please|would you)\s+add\s+", "add ", utterance.text.strip(), flags=re.IGNORECASE)
+            self.receive_utterance(Utterance(text, participant=DialogueParticipant.USER))
             return
-        elif utterance.text.startswith("/help"):
-            options = [
-                "🎵 **MusicCRS Help Menu** 🎵\n",
-                "- `/info` → About the system\n",
-                "- `/ask_llm [your question]` → Ask the language model\n",
-                "- `/options` → Show sample choices\n",
-                "- `/help` → Show this help message\n",
-                "\n",
-                "- `add [artist]: [title]` → Add song to playlist\n",
-                "- `remove [artist]: [title]` → Remove song from playlist\n",
-                "- `view` → View current playlist\n",
-                "- `clear` → Clear playlist\n",
-                "- `/cover` → Generate a cover image for the current playlist",
-                "- `summary` → Show stats for the current playlist",
-                "- `/comp <keyword>` → Top artists in albums whose name contains <keyword> e.g., /comp Best of 90s",
-                "- play Artist: Title",
-                " - play <title>  (then: selectp 1-5)"
-            ]
-            response = self._options(options)
-            dialogue_acts = [
-                DialogueAct(
-                    intent=_INTENT_OPTIONS,
-                    annotations=[SlotValueAnnotation("option", option) for option in options],
-                )
-            ]
+
+        # Pattern: "I want to add Song Name" / "I'd like to add"
+        elif re.match(r"^\s*(i want to|i'd like to|i would like to)\s+add\s+", utterance.text.strip(), re.IGNORECASE):
+            text = re.sub(r"^\s*(i want to|i'd like to|i would like to)\s+add\s+", "add ", utterance.text.strip(), flags=re.IGNORECASE)
+            self.receive_utterance(Utterance(text, participant=DialogueParticipant.USER))
+            return
+
+        # Pattern: "put Song Name in my playlist" / "include Song Name"
+        elif re.match(r"^\s*(put|include)\s+(.+?)\s+(in|to|into)\s+(my|the)?\s*playlist", utterance.text.strip(), re.IGNORECASE):
+            m = re.match(r"^\s*(put|include)\s+(.+?)\s+(in|to|into)\s+(my|the)?\s*playlist", utterance.text.strip(), re.IGNORECASE)
+            song_part = m.group(2).strip()
+            routed = f"add {song_part}"
+            self.receive_utterance(Utterance(routed, participant=DialogueParticipant.USER))
+            return
+
+
         elif re.match(r"^add\s+[^:]+$", utterance.text.strip(), re.IGNORECASE):
             title = utterance.text.strip()[len("add "):].strip()
             title = self._normalize_text(title)
@@ -313,6 +395,99 @@ class MusicCRS(Agent):
                             annotations=[SlotValueAnnotation("option", opt) for opt in options],
                         )
                     ]
+
+        # Pattern: "remove Song by Artist"
+        elif re.match(r"^\s*remove\s+(.+?)\s+by\s+(.+)$", utterance.text.strip(), re.IGNORECASE):
+            m = re.match(r"^\s*remove\s+(.+?)\s+by\s+(.+)$", utterance.text.strip(), re.IGNORECASE)
+            title = self._normalize_text(m.group(1).strip())
+            artist = self._normalize_text(m.group(2).strip())
+            routed = f"remove {artist}: {title}"
+            self.receive_utterance(Utterance(routed, participant=DialogueParticipant.USER))
+            return
+
+        # Pattern: "remove all except Title"
+        elif re.match(r"^\s*remove\s+all\s+except\s+(.+)$", utterance.text.strip(), re.IGNORECASE):
+            m = re.match(r"^\s*remove\s+all\s+except\s+(.+)$", utterance.text.strip(), re.IGNORECASE)
+            text = self._normalize_text(m.group(1).strip())
+            pid = self._active_pid()
+            tracks = self._playlist_tracks(pid)
+            kept = []
+            removed = []
+            
+            # Try to detect whether it's an artist or title
+            # (You can refine this later)
+            for t in tracks:
+                title_match = self._simplify_title(t["title"]) == self._simplify_title(text)
+                artist_match = self._simplify_title(t["artist"]) == self._simplify_title(text)
+                if title_match or artist_match:
+                    kept.append(t)
+                else:
+                    self._remove_track(pid, t["artist"], t["title"])
+                    removed.append(t)
+            if kept:
+                response = "🧹 Removed all songs except " + ", ".join(
+                    [f"{t['artist']} — {t['title']}" for t in kept]
+                )
+            else:
+                response = f"No songs matching '{text}' were found to keep."
+            dialogue_acts = []
+
+        # Pattern: "remove all except songs by Artist"
+        elif re.match(r"^\s*remove\s+all\s+except\s+(songs\s+)?by\s+(.+)$", utterance.text.strip(), re.IGNORECASE):
+            m = re.match(r"^\s*remove\s+all\s+except\s+(songs\s+)?by\s+(.+)$", utterance.text.strip(), re.IGNORECASE)
+            artist = self._normalize_text(m.group(2).strip())
+            pid = self._active_pid()
+            tracks = self._playlist_tracks(pid)
+            kept = []
+            removed = []
+            
+            for t in tracks:
+                if self._simplify_title(t["artist"]) == self._simplify_title(artist):
+                    kept.append(t)
+                else:
+                    self._remove_track(pid, t["artist"], t["title"])
+                    removed.append(t)
+            
+            if kept:
+                response = f"🧹 Removed all songs except those by {artist}."
+            else:
+                response = f"No songs by '{artist}' found to keep."
+            dialogue_acts = []
+
+        # === ENHANCED NLP REMOVE PATTERNS ===
+        # Pattern: "remove Song Name" (just title)
+        elif re.match(r"^\s*remove\s+[^:]+$", utterance.text.strip(), re.IGNORECASE) and ":" not in utterance.text:
+            title = utterance.text.strip()[len("remove "):].strip()
+            title = self._normalize_text(title)
+            pid = self._active_pid()
+            # Search in current playlist
+            tracks = self._playlist_tracks(pid)
+            matches = [t for t in tracks if self._simplify_title(t["title"]) == self._simplify_title(title)]
+            
+            if not matches:
+                # Fuzzy match
+                matches = [t for t in tracks if self._simplify_title(title) in self._simplify_title(t["title"])]
+            
+            if len(matches) == 1:
+                t = matches[0]
+                n = self._remove_track(pid, t["artist"], t["title"])
+                response = f"🗑️ Removed: {t['artist']} — {t['title']}" if n else f"Failed to remove {t['title']}"
+                dialogue_acts = []
+            elif len(matches) > 1:
+                lines = [f"{i+1}. {t['artist']} — {t['title']}" for i, t in enumerate(matches)]
+                response = f"Multiple matches for '{title}' in your playlist. Use `remove Artist: Title`:<br/>" + "<br/>".join(lines)
+                dialogue_acts = []
+            else:
+                response = f"'{title}' not found in your playlist."
+                dialogue_acts = []
+
+
+        # Pattern: "delete/take out Song Name"
+        elif re.match(r"^\s*(delete|take out|get rid of)\s+", utterance.text.strip(), re.IGNORECASE):
+            text = re.sub(r"^\s*(delete|take out|get rid of)\s+", "remove ", utterance.text.strip(), flags=re.IGNORECASE)
+            self.receive_utterance(Utterance(text, participant=DialogueParticipant.USER))
+            return
+        
         elif utterance.text.lower().startswith("add "):
             m = re.match(r"^add\s+(.+?)\s*:\s*(.+)$", utterance.text.strip(), re.IGNORECASE)
             if not m:
@@ -327,6 +502,7 @@ class MusicCRS(Agent):
                     pid = self._active_pid()
                     self._add_track(pid, track["track_id"])
                     response = f"✅ Added: {track['artist']} — {track['title']}"
+        
         elif utterance.text.lower().strip() == "view":
             pid = self._active_pid()
             tracks = self._playlist_tracks(pid)
@@ -411,16 +587,6 @@ class MusicCRS(Agent):
                     response = f"I couldn't find an album for '{title}'."
                 else:
                     response = f"Album(s) for **{title}**:<br/>" + "<br/>".join(albums)
-        elif re.match(r"^\s*how\s+long\s+is\s+", utterance.text.strip(), re.IGNORECASE):
-            title = self._extract_name(utterance.text)
-            if not title:
-                response = 'Try: how long is "Yellow"?'
-            else:
-                ms = self._duration_for_title(title)
-                if not ms:
-                    response = f"I couldn't find a duration for '{title}'."
-                else:
-                    response = f"**{title}** is {self._format_ms(ms)}."
         elif re.match(r"^\s*(list\s+songs\s+by|songs\s+by)\s+", utterance.text.strip(), re.IGNORECASE):
             artist = utterance.text.lower().split("by", 1)[-1].strip().strip('"\' ?')
             if not artist:
@@ -431,6 +597,137 @@ class MusicCRS(Agent):
                     response = f"No songs found by '{artist}'."
                 else:
                     response = f"Songs by **{artist}**:<br/>" + "<br/>".join(titles)
+
+        # === ENHANCED Q&A PATTERNS (R5.4) - 10+ variations ===
+
+        # WHO SINGS variations (5 patterns)
+        elif re.match(r"^\s*(who\s+(sings|performs|does|sang|recorded)|who's\s+the\s+artist|who\s+is\s+the\s+artist)\s+", utterance.text.strip(), re.IGNORECASE):
+            # Extract title from various patterns
+            text_lower = utterance.text.lower()
+            title = None
+            
+            # Pattern: "who sings Yellow"
+            if "sings" in text_lower or "performs" in text_lower or "does" in text_lower:
+                title = re.sub(r"^\s*(who\s+(sings|performs|does|sang|recorded))\s+", "", utterance.text.strip(), flags=re.IGNORECASE)
+            # Pattern: "who's the artist of Yellow" / "who is the artist for Yellow"
+            elif "artist" in text_lower:
+                m = re.search(r"artist\s+(of|for|on)\s+(.+)", text_lower)
+                if m:
+                    title = m.group(2)
+            
+            title = title.strip().strip('?"\'') if title else ""
+            
+            if not title:
+                response = 'Try: "who sings Yellow" or "who is the artist of Yellow"'
+                dialogue_acts = []
+            else:
+                title = self._normalize_text(title)
+                artists = self._artists_for_title(title)
+                if not artists:
+                    response = f"I couldn't find an artist for '{title}'."
+                else:
+                    response = f"Artist(s) for **{title}**:<br/>" + "<br/>".join(artists)
+                dialogue_acts = []
+
+        # ALBUM variations (3 patterns)
+        elif re.match(r"^\s*(what|which)\s+album", utterance.text.strip(), re.IGNORECASE):
+            text_lower = utterance.text.lower()
+            title = None
+            
+            # Pattern: "what album is Yellow on"
+            m = re.search(r"album\s+(is|has|contains)\s+(.+?)\s+(on|in|from)", text_lower)
+            if m:
+                title = m.group(2)
+            # Pattern: "which album has Yellow"
+            elif "has" in text_lower or "contains" in text_lower:
+                m = re.search(r"(has|contains)\s+(.+)", text_lower)
+                if m:
+                    title = m.group(2)
+            # Pattern: "what album Yellow"
+            else:
+                title = re.sub(r"^\s*(what|which)\s+album\s+(is|has|contains)?\s*", "", utterance.text.strip(), flags=re.IGNORECASE)
+            
+            title = title.strip().strip('?"\'') if title else ""
+            
+            if not title:
+                response = 'Try: "what album is Yellow on"'
+                dialogue_acts = []
+            else:
+                title = self._normalize_text(title)
+                albums = self._albums_for_title(title)
+                if not albums:
+                    response = f"I couldn't find an album for '{title}'."
+                else:
+                    response = f"Album(s) for **{title}**:<br/>" + "<br/>".join(albums)
+                dialogue_acts = []
+
+        # DURATION variations (4 patterns)
+        elif re.match(r"^\s*(how\s+long|what's\s+the\s+length|what\s+is\s+the\s+duration|duration\s+of)", utterance.text.strip(), re.IGNORECASE):
+            text_lower = utterance.text.lower()
+            title = None
+            
+            # Pattern: "how long is Yellow"
+            m = re.search(r"(how\s+long|length|duration)\s+(is|of)\s+(.+)", text_lower)
+            if m:
+                title = m.group(3)
+            # Pattern: "what's the length of Yellow"
+            else:
+                title = re.sub(r"^\s*(how\s+long|what's\s+the\s+length|what\s+is\s+the\s+duration|duration\s+of)\s+", "", utterance.text.strip(), flags=re.IGNORECASE)
+            
+            title = title.strip().strip('?"\'') if title else ""
+            
+            if not title:
+                response = 'Try: "how long is Yellow"'
+                dialogue_acts = []
+            else:
+                title = self._normalize_text(title)
+                ms = self._duration_for_title(title)
+                if not ms:
+                    response = f"I couldn't find a duration for '{title}'."
+                else:
+                    response = f"**{title}** is {self._format_ms(ms)}."
+                dialogue_acts = []
+
+        # SONGS BY ARTIST variations (4 patterns)
+        elif re.match(r"^\s*(list|show|what|which)\s+(songs?|tracks?|music)", utterance.text.strip(), re.IGNORECASE):
+            text_lower = utterance.text.lower()
+            artist = None
+            
+            # Pattern: "list songs by Coldplay"
+            m = re.search(r"(songs?|tracks?|music)\s+by\s+(.+)", text_lower)
+            if m:
+                artist = m.group(2)
+            # Pattern: "show me Coldplay songs"
+            elif re.search(r"show\s+me\s+(.+?)\s+(songs?|tracks?|music)", text_lower):
+                m = re.search(r"show\s+me\s+(.+?)\s+(songs?|tracks?|music)", text_lower)
+                artist = m.group(1)
+            # Pattern: "what songs does Coldplay have"
+            elif "does" in text_lower or "has" in text_lower:
+                m = re.search(r"(does|has)\s+(.+?)\s+(have|sing)", text_lower)
+                if m:
+                    artist = m.group(2)
+            
+            artist = artist.strip().strip('?"\'') if artist else ""
+            
+            if not artist:
+                response = 'Try: "list songs by Coldplay" or "show me Coldplay songs"'
+                dialogue_acts = []
+            else:
+                artist = self._normalize_text(artist)
+                titles = self._songs_by_artist(artist, limit=20)
+                if not titles:
+                    response = f"No songs found by '{artist}'."
+                else:
+                    response = f"Songs by **{artist}**:<br/>" + "<br/>".join(titles)
+                dialogue_acts = []
+
+        # GENERAL SEARCH variations (2 patterns)
+        elif re.match(r"^\s*(find|search\s+for|look\s+for|search)\s+", utterance.text.strip(), re.IGNORECASE):
+            query = re.sub(r"^\s*(find|search\s+for|look\s+for|search)\s+", "", utterance.text.strip(), flags=re.IGNORECASE)
+            query = query.strip().strip('?"\'')
+            routed = f"/search {query}"
+            self.receive_utterance(Utterance(routed, participant=DialogueParticipant.USER))
+            return
         elif utterance.text.strip().lower() in {"/qa", "qa help", "/qa help"}:
             response = (
                 "Q/A I can answer:\n"
@@ -1163,31 +1460,78 @@ class MusicCRS(Agent):
         "add_song","remove_song","view_playlist","clear_playlist","search",
         "recommend","pick","make_playlist","summary","play_song",
         "who_sings","album_of","duration_of","songs_by",
-        "use_playlist","new_playlist","cover","compilation_query"
+        "use_playlist","new_playlist","cover","compilation_query", "list_playlists"
     ]
 
     def _nlu_llm(self, user_text: str) -> dict | None:
         system = (
-            "You are a router. Convert the user's music message to ONE JSON command only.\n"
-            "Respond with STRICT JSON (no code fences, no extra text).\n"
-            "Schema: {\"intent\":\"<one_of: " + ",".join(self.LLM_INTENT_LIST) + ">\", \"args\":{...}}\n"
-            "Guidelines:\n"
-            "- add/remove a track: add_song/remove_song with {title, artist?}\n"
-            "- if artist missing, include only {title} (the bot will disambiguate)\n"
-            "- search: search {query}\n"
-            "- recommend current: recommend {}\n"
-            "- selection: 'add the first two' -> pick {indices:\"1 2\"}; 'add all' -> pick {indices:\"ALL\"}; "
-            "  'add them except the one by Metallica' -> pick {exclude_artist:\"Metallica\"}\n"
-            "- make playlist from description: make_playlist {description, name?}\n"
-            "- summary: summary {}\n"
-            "- play: play_song {title, artist?}\n"
-            "- Q/A: who_sings/album_of/duration_of/songs_by with {title} or {artist}\n"
-            "- switch/new playlist: use_playlist/new_playlist with {name}\n"
-            "- cover image: cover {}\n"
-            "- compilation query like “most often in 'Best of 90s' albums”: compilation_query {keyword}\n"
-            "- if the user says “add none / skip / don't add any”, emit pick {} (no indices)"
-            "If unclear, choose the closest single intent."
-        )
+    "You are a music assistant router. Convert each user message into ONE JSON command.\n"
+    "Respond with STRICT JSON only (no markdown, no code fences, no extra text).\n"
+    "Schema: {\"intent\":\"<intent>\", \"args\":{...}}\n\n"
+    "Intents (choose exactly one): "
+    + ", ".join(self.LLM_INTENT_LIST) + "\n\n"
+    "General rules:\n"
+    "- Extract titles/artists without quotes. Strip trailing punctuation and filler words.\n"
+    "- Prefer the clearest single intent if the user asks multiple things.\n"
+    "- If the user selection refers to the most recent list of candidates (e.g., 'add the first two', 'remove #3', 'add them except Yellow'), use intent \"pick\".\n"
+    "- Indices are 1-based; allow 'first', 'second', 'third', 'last', ranges like '2 to 5', and '#3'.\n"
+    "- For exceptions, use exclude fields: exclude_artist / exclude_title. For keeping everything else, use indices:\"ALL\".\n\n"
+    "Intent-specific mapping and examples:\n"
+    "- ADD SONG → {\"intent\":\"add_song\",\"args\":{\"title\":\"<title>\",\"artist\":\"<artist>?\"}}\n"
+    "  Examples:\n"
+    "   add Yellow → {\"intent\":\"add_song\",\"args\":{\"title\":\"Yellow\"}}\n"
+    "   add Yellow by Coldplay → {\"intent\":\"add_song\",\"args\":{\"title\":\"Yellow\",\"artist\":\"Coldplay\"}}\n"
+    "   can you add Stairway to Heaven → {\"intent\":\"add_song\",\"args\":{\"title\":\"Stairway to Heaven\"}}\n\n"
+    "- REMOVE SONG → {\"intent\":\"remove_song\",\"args\":{\"title\":\"<title>\",\"artist\":\"<artist>?\"}}\n"
+    "  Examples:\n"
+    "   remove Yellow → {\"intent\":\"remove_song\",\"args\":{\"title\":\"Yellow\"}}\n"
+    "   delete Bohemian Rhapsody by Queen → {\"intent\":\"remove_song\",\"args\":{\"title\":\"Bohemian Rhapsody\",\"artist\":\"Queen\"}}\n\n"
+    "- VIEW PLAYLIST → {\"intent\":\"view_playlist\",\"args\":{}}\n"
+    "  Examples: show my playlist; what’s in my playlist; view playlist\n\n"
+    "- CLEAR PLAYLIST → {\"intent\":\"clear_playlist\",\"args\":{}}\n"
+    "  Examples: clear playlist; empty the playlist; wipe my playlist\n\n"
+    "- SEARCH → {\"intent\":\"search\",\"args\":{\"query\":\"<free text>\"}}\n"
+    "  Examples: search love; find songs named Yellow; look up The Weeknd creepin\n\n"
+    "- RECOMMEND → {\"intent\":\"recommend\",\"args\":{}}\n"
+    "  Examples: recommend something; give me similar songs\n\n"
+    "- PICK (select from current candidates or the last result set) → {\"intent\":\"pick\",\"args\":{...}}\n"
+    "  Supported args:\n"
+    "    - indices: \"1 2 3\" | \"ALL\" | \"first\" | \"last\" | \"2 to 5\" | \"#3\"\n"
+    "    - exclude_artist: \"<artist>\" (e.g., add all except Metallica)\n"
+    "    - exclude_title: \"<title>\" (e.g., add them except Yellow)\n"
+    "  Examples:\n"
+    "    add the first two → {\"intent\":\"pick\",\"args\":{\"indices\":\"1 2\"}}\n"
+    "    add number 3 → {\"intent\":\"pick\",\"args\":{\"indices\":\"3\"}}\n"
+    "    add tracks 2 to 5 → {\"intent\":\"pick\",\"args\":{\"indices\":\"2 to 5\"}}\n"
+    "    add all → {\"intent\":\"pick\",\"args\":{\"indices\":\"ALL\"}}\n"
+    "    add none → {\"intent\":\"pick\",\"args\":{}}\n"
+    "    add all except Metallica → {\"intent\":\"pick\",\"args\":{\"exclude_artist\":\"Metallica\"}}\n"
+    "    remove all except Yellow → {\"intent\":\"pick\",\"args\":{\"exclude_title\":\"Yellow\"}}\n"
+    "    remove number 2 → {\"intent\":\"pick\",\"args\":{\"indices\":\"2\"}}\n"
+    "    add the rest except the one by Metallica → {\"intent\":\"pick\",\"args\":{\"exclude_artist\":\"Metallica\"}}\n\n"
+    "- MAKE PLAYLIST → {\"intent\":\"make_playlist\",\"args\":{\"description\":\"<desc>\",\"name\":\"<name>?\"}}\n"
+    "  Examples: make a chill study playlist; make playlist 'Gym Vibes'\n\n"
+    "- PLAY SONG → {\"intent\":\"play_song\",\"args\":{\"title\":\"<title>\",\"artist\":\"<artist>?\"}}\n"
+    "  Examples: play Yellow; play Creepin by Metro Boomin\n\n"
+    "- Q&A (who_sings / album_of / duration_of / songs_by):\n"
+    "  who_sings → {\"intent\":\"who_sings\",\"args\":{\"title\":\"<title>\"}}\n"
+    "  album_of  → {\"intent\":\"album_of\",\"args\":{\"title\":\"<title>\"}}\n"
+    "  duration_of → song or playlist:\n"
+    "     how long is Yellow → {\"intent\":\"duration_of\",\"args\":{\"title\":\"Yellow\"}}\n"
+    "     how long is my playlist → {\"intent\":\"duration_of\",\"args\":{\"scope\":\"playlist\"}}\n"
+    "  songs_by → {\"intent\":\"songs_by\",\"args\":{\"artist\":\"<artist>\"}}\n\n"
+    "- PLAYLISTS: use an existing or create a new one\n"
+    "  use_playlist → {\"intent\":\"use_playlist\",\"args\":{\"name\":\"<name>\"}}\n"
+    "  new_playlist → {\"intent\":\"new_playlist\",\"args\":{\"name\":\"<name>\"}}\n"
+    "  list_playlists → {\"intent\":\"list_playlists\",\"args\":{}}\n\n"
+    "- OTHER:\n"
+    "  cover (album/single artwork) → {\"intent\":\"cover\",\"args\":{\"title\":\"<title>\",\"artist\":\"<artist>?\"}}\n"
+    "  compilation_query (free-form info queries) → {\"intent\":\"compilation_query\",\"args\":{\"keyword\":\"<text>\"}}\n"
+    "  summary (summarize current state) → {\"intent\":\"summary\",\"args\":{}}\n\n"
+    "Handle natural paraphrases (e.g., delete/take out/get rid of = remove; find/look up = search; how long/length/duration = duration_of). "
+    "If unclear, choose the closest intent and include the best-guess args."
+)
+
         user = f"User: {user_text}\nReturn JSON now."
         resp = self._llm_chat(
             messages=[{"role":"system","content":system},{"role":"user","content":user}],
@@ -1225,16 +1569,30 @@ class MusicCRS(Agent):
         return s
 
     def _simplify_title(self, s: str) -> str:
+        """Simplify title by removing parentheses, brackets, featuring info, special chars."""
         if not s:
             return ""
         txt = s
+        
+        # Remove content in parentheses and brackets
         txt = re.sub(r"\([^)]*\)", " ", txt)
         txt = re.sub(r"\[[^\]]*\]", " ", txt)
-        txt = re.sub(r"\b(feat\.?|ft\.?|with)\b.*$", " ", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\{[^\}]*\}", " ", txt)
+        
+        # Remove featuring/with variations
+        txt = re.sub(r"\b(feat\.?|ft\.?|featuring|with|w/)\b.*$", " ", txt, flags=re.IGNORECASE)
+        
+        # Normalize text (handles smart quotes, etc.)
         txt = self._normalize_text(txt)
+        
+        # Remove ALL special characters except apostrophes and spaces
         txt = re.sub(r"[^\w\s']", " ", txt)
+        
+        # Normalize whitespace
         txt = re.sub(r"\s+", " ", txt).strip()
+        
         return txt.lower()
+    
 
     def _title_tokens(self, s: str) -> list[str]:
         simp = self._simplify_title(s)
@@ -1260,6 +1618,8 @@ class MusicCRS(Agent):
                 LIMIT ?
             """, (*params, limit)).fetchall()
         return [dict(r) for r in rows]
+
+
 
     
 if __name__ == "__main__":

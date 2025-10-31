@@ -116,3 +116,9 @@ for ($i = 7000; $i -le 11000; $i += 1000) {
     Write-Host ">>> Loading $slice (no co-occur) ..."
     python backend\scripts\load_mpd.py --db backend/db/mpd.sqlite --slice $slice --no_co
 }
+
+
+-----------------------------
+
+
+        # cur.executemany("INSERT OR IGNORE INTO cooccur(a,b,c) VALUES(?,?,?)", rows)
