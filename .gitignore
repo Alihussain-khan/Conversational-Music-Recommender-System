@@ -38,3 +38,4 @@ data/
 .vscode/
 .idea/
 *.swp
+/dialogue_export/

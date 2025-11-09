@@ -20,7 +20,7 @@ import os, json, requests
 
 OLLAMA_HOST = "https://ollama.ux.uis.no"
 OLLAMA_MODEL = "llama3.3:70b"
-OLLAMA_API_KEY = "sk-01df21010fa3454197f171c9cb569be3"
+OLLAMA_API_KEY = ""
 DB_PATH = Path("backend/db/mpd.sqlite")
 
 _INTENT_OPTIONS = Intent("OPTIONS")
@@ -177,6 +177,9 @@ class MusicCRS(Agent):
 
         if utterance.text.startswith("/info"):
             response = self._info()
+        elif re.fullmatch(r"\s*(hello|hi|hey|hellow)[!.?]*\s*", text_lc):
+            response = "Hello! 👋 I'm MusicCRS — ready to build you a playlist. What are you in the mood for?"
+            dialogue_acts = []
         elif utterance.text.startswith("/ask_llm "):
             prompt = utterance.text[9:]
             response = self._ask_llm(prompt)
